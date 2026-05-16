@@ -1,4 +1,3 @@
-# Estágio de construção
 FROM php:8.4-apache
 
 # 1. Instalar dependências do sistema e extensões PHP
@@ -11,35 +10,60 @@ RUN apt-get update && apt-get install -y \
     git \
     curl \
     libzip-dev \
-    && docker-php-ext-install pdo_mysql mbstring exif pcntl bcmath gd zip
+    libsqlite3-dev \
+    dos2unix \
+    && docker-php-ext-install pdo pdo_sqlite pdo_mysql mbstring exif pcntl bcmath gd zip \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# 2. Habilitar mod_rewrite do Apache para o Laravel
+# 2. Habilitar mod_rewrite do Apache
 RUN a2enmod rewrite
 
-# 3. Configurar o DocumentRoot do Apache para a pasta 'public' do Laravel
-ENV APACHE_DOCUMENT_ROOT /var/www/html/public
-RUN sed -ri -e 's!/var/www/html!${APACHE_DOCUMENT_ROOT}!g' /etc/apache2/sites-available/*.conf
-RUN sed -ri -e 's!/var/www/html!${APACHE_DOCUMENT_ROOT}!g' /etc/apache2/apache2.conf /etc/apache2/conf-available/*.conf
+# 3. Configurar o DocumentRoot para a pasta 'public' do Laravel
+ENV APACHE_DOCUMENT_ROOT=/var/www/html/public
+RUN sed -ri -e 's!/var/www/html!${APACHE_DOCUMENT_ROOT}!g' /etc/apache2/sites-available/*.conf \
+    && sed -ri -e 's!/var/www/html!${APACHE_DOCUMENT_ROOT}!g' /etc/apache2/apache2.conf /etc/apache2/conf-available/*.conf
 
-# 4. Instalar o Composer
+# 4. Permitir .htaccess (AllowOverride All)
+RUN sed -ri -e 's/AllowOverride None/AllowOverride All/g' /etc/apache2/apache2.conf
+
+# 5. Suprimir aviso de ServerName
+RUN echo "ServerName localhost" >> /etc/apache2/apache2.conf
+
+# 6. Instalar Composer
 COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
 
-# 5. Copiar os arquivos do projeto
+# 7. Copiar os arquivos do projeto
 WORKDIR /var/www/html
 COPY . .
 
-# 6. Instalar dependências do Laravel
+# 8. Instalar dependências do Laravel (produção)
 RUN composer install --no-interaction --optimize-autoloader --no-dev
 
-# 7. Ajustar permissões para o Laravel
-RUN chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache
+# 9. Copiar .env.example como .env e gerar APP_KEY
+RUN cp .env.example .env \
+    && php artisan key:generate --force
 
-# 8. Configurar a porta dinamicamente para o Render
-# O Render passa uma variável de ambiente $PORT
-RUN sed -i 's/80/${PORT}/g' /etc/apache2/ports.conf /etc/apache2/sites-available/*.conf
+# 10. Criar diretórios de storage necessários e banco SQLite
+RUN mkdir -p storage/framework/sessions \
+    && mkdir -p storage/framework/views \
+    && mkdir -p storage/framework/cache/data \
+    && mkdir -p storage/logs \
+    && mkdir -p bootstrap/cache \
+    && touch database/database.sqlite
 
-# 9. Expor a porta (apenas informativo)
+# 11. Ajustar permissões
+RUN chown -R www-data:www-data /var/www/html/storage \
+    /var/www/html/bootstrap/cache \
+    /var/www/html/database \
+    && chmod -R 775 /var/www/html/storage \
+    /var/www/html/bootstrap/cache \
+    /var/www/html/database
+
+# 12. Preparar entrypoint (converter CRLF -> LF do Windows)
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN dos2unix /usr/local/bin/docker-entrypoint.sh \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh
+
 EXPOSE 80
 
-# 10. Comando de inicialização
-CMD ["apache2-foreground"]
+ENTRYPOINT ["docker-entrypoint.sh"]
